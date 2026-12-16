@@ -24,7 +24,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-pfsense-package:
@@ -36,6 +36,14 @@ jobs:
       FREEBSD16_VM_BASE_URL: https://download.freebsd.org/ftp/snapshots/VM-IMAGES/16.0-CURRENT/amd64/Latest
     steps:
       - uses: actions/checkout@v5
+
+      - name: Require main for release runs
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "Run this workflow from main to publish a release." >&2
+            exit 1
+          fi
 
       - name: Install QEMU and xorriso
         run: |
@@ -215,9 +223,22 @@ jobs:
             "$GITHUB_WORKSPACE/dist/"
           ls -lh "$GITHUB_WORKSPACE/dist/"
 
-      - name: Upload pfSense package
-        uses: actions/upload-artifact@v6
-        with:
-          name: pfSense-package-freebsd-16
-          path: dist/*.pkg
-          if-no-files-found: error
+      - name: Publish pfSense package release
+        if: github.event_name == 'workflow_dispatch' && !env.ACT
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          package_path="$(find dist -maxdepth 1 -type f -name 'pfSense-pkg-irminsul-*.pkg' -print -quit)"
+          if [ -z "$package_path" ]; then
+            echo "No pfSense package was produced." >&2
+            exit 1
+          fi
+
+          release_tag="irminsul-pfsense-build-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$release_tag" "$package_path" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Irminsul pfSense build ${GITHUB_RUN_NUMBER}" \
+            --notes "Built from commit ${GITHUB_SHA} by workflow run ${GITHUB_RUN_ID}, attempt ${GITHUB_RUN_ATTEMPT}." \
+            --latest

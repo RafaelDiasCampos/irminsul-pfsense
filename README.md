@@ -6,11 +6,13 @@ JSON export for each account.
 
 ## Install
 
-Download the `pfSense-package-freebsd-16` artifact from a successful **pfSense
-package** workflow run, transfer it to the firewall, and install it with:
+Run the **pfSense package** workflow manually from the `main` branch. It builds
+the package and publishes a GitHub release with the `.pkg` attached. Download
+the package asset from the latest release, transfer it to the firewall, and
+install it with:
 
 ```sh
-pkg add /path/to/pfSense-pkg-irminsul-*.pkg
+pkg add -f -M /path/to/pfSense-pkg-irminsul-*.pkg
 ```
 
 For package details, local build instructions, and pfSense setup, see
@@ -24,6 +26,6 @@ Build on a FreeBSD host or VM compatible with the target pfSense release:
 sh pfsense/build-package.sh
 ```
 
-The GitHub Actions workflow builds the same package in a FreeBSD 16 VM and
-uploads it as a workflow artifact. It runs on pushes and pull requests that
-change package or service files, and can also be started manually.
+The GitHub Actions workflow builds the same package in a FreeBSD 16 VM. Push
+and pull request runs check the build; a manual run from `main` also creates a
+release and uploads the package asset.

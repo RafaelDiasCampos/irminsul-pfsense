@@ -38,6 +38,8 @@ do-install:
 	${MKDIR} ${STAGEDIR}${PREFIX}/www/packages/irminsul
 	${INSTALL_PROGRAM} ${CARGO_TARGET_DIR}/release/irminsul-pfsense \
 		${STAGEDIR}${PREFIX}/sbin/irminsul-pfsense
+	${INSTALL_SCRIPT} ${FILESDIR}/usr/local/sbin/irminsul-update \
+		${STAGEDIR}${PREFIX}/sbin/irminsul-update
 	${INSTALL_SCRIPT} ${FILESDIR}/usr/local/etc/rc.d/irminsul \
 		${STAGEDIR}${PREFIX}/etc/rc.d/irminsul
 	${INSTALL_DATA} ${FILESDIR}/usr/local/pkg/irminsul.xml \

@@ -1,5 +1,6 @@
 etc/rc.d/irminsul
 pkg/irminsul.xml
 sbin/irminsul-pfsense
+sbin/irminsul-update
 %%DATADIR%%/info.xml
 www/packages/irminsul/index.php

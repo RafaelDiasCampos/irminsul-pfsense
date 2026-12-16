@@ -42,7 +42,7 @@ public package repository until this port is submitted and accepted there;
 after that, it can be installed from the pfSense Package Manager.
 
 ```sh
-pkg add /path/to/pfSense-pkg-irminsul-*.pkg
+pkg add -f -M /path/to/pfSense-pkg-irminsul-*.pkg
 ```
 
 The build script filters pkgbase's automatically inferred dependency on
@@ -85,16 +85,15 @@ From the repository root, run the FreeBSD 16 package job:
 act workflow_dispatch \
   -W .github/workflows/pfsense.yml \
   -j build-pfsense-package \
-  -P ubuntu-24.04=catthehacker/ubuntu:act-latest \
-  --artifact-server-path /tmp/irminsul-act-artifacts
+  -P ubuntu-24.04=catthehacker/ubuntu:act-latest
 ```
 
-The package is copied to `dist/`; the artifact server stores the uploaded
-workflow artifact under `/tmp/irminsul-act-artifacts/`. The workflow boots the
-installer ISO with QEMU. Local runs are much faster with KVM available; without
-it, QEMU falls back to software emulation. If that combination does not work on
-your host, use the native FreeBSD instructions above or run the workflow on
-GitHub Actions.
+The package is copied to `dist/`. The workflow boots the installer ISO with
+QEMU. Local runs are much faster with KVM available; without it, QEMU falls
+back to software emulation. The release publishing step is skipped under
+`act`; to publish a release, run the workflow manually on GitHub from `main`.
+If QEMU does not work on your host, use the native FreeBSD instructions above
+or run the workflow on GitHub Actions.
 
 On an Ubuntu or Debian host, you can skip the Ubuntu runner container entirely
 and run the job directly on the host. This avoids downloading any Ubuntu runner
@@ -104,20 +103,19 @@ image, but still builds and boots the FreeBSD VM:
 act workflow_dispatch \
   -W .github/workflows/pfsense.yml \
   -j build-pfsense-package \
-  -P ubuntu-24.04=-self-hosted \
-  --artifact-server-path /tmp/irminsul-act-artifacts
+  -P ubuntu-24.04=-self-hosted
 ```
 
 This direct mode uses the host's `apt-get` and `sudo`, matching the workflow's
 runner setup. Do not use it unchanged on Arch; use the container command above.
 
 The GitHub Actions workflow named **pfSense package** targets pfSense 26.10 and
-checks out the `devel` branch of Netgate's FreeBSD ports tree. The
+checks out the `devel` branch of Netgate's FreeBSD ports tree. Push and pull
+request runs verify the package build. When manually triggered from `main`, it
+also creates a uniquely tagged GitHub release and uploads the `.pkg` file as a
+release asset. The
 `plus-RELENG_26_11` branch name applies to pfSense source and does not exist in
-the ports repository. The workflow uploads the `.pkg` file as an artifact and
-runs for changes to the service and port on `main`, pull requests targeting
-`main`, or manually from the Actions tab. The package advertises the
-`FreeBSD:16:amd64` ABI.
+the ports repository. The package advertises the `FreeBSD:16:amd64` ABI.
 
 The builder image is the rolling FreeBSD 16.0-CURRENT `Latest` VM image, so its
 base revision can advance independently of a pfSense update. Keep the target
@@ -128,6 +126,31 @@ After installation, open **Services > Irminsul**. The rc service is enabled by
 default and starts packet capture on active interfaces for Genshin's UDP game
 ports. Allow the game client's traffic to traverse the firewall while entering
 the game so the inventory and character packets are observed.
+
+## Automatic updates
+
+The package installs `/usr/local/sbin/irminsul-update`. Run it as root to check
+the latest published GitHub release. If its tag has not already been installed,
+the script downloads the `.pkg` release asset, verifies its digest when GitHub
+provides one, reinstalls the package, and restarts the service. The installed
+release tag is kept in `/var/db/irminsul-updater/last-release-tag`. The updater
+uses the public GitHub API and does not need a token for this public repository.
+
+To enable this on a firewall with an older package, first install a package
+built from a revision that includes the updater (or copy
+`pfsense/files/usr/local/sbin/irminsul-update` to the firewall and make it
+executable). Then add the cron job below.
+
+To run it automatically, add a root cron job in pfSense, for example once per
+hour:
+
+```text
+0 * * * * /usr/local/sbin/irminsul-update
+```
+
+The script is safe to run repeatedly; it exits without downloading anything
+when the latest release is already installed. Its log is written to
+`/var/log/irminsul-updater.log`.
 
 The build embeds the checked-in game-data snapshot to keep the pfSense ports
 build offline and reproducible. This repository's automated build produces the

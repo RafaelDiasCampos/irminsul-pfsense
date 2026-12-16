@@ -1,0 +1,151 @@
+#!/bin/sh
+
+set -eu
+
+PATH="/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin"
+export PATH
+
+REPOSITORY="RafaelDiasCampos/irminsul-pfsense"
+API_BASE="https://api.github.com/repos/${REPOSITORY}"
+STATE_DIR="/var/db/irminsul-updater"
+STATE_FILE="${STATE_DIR}/last-release-tag"
+LOCK_DIR="/var/run/irminsul-updater.lock"
+LOG_FILE="/var/log/irminsul-updater.log"
+
+log() {
+	message="$(date -u '+%Y-%m-%dT%H:%M:%SZ') $*"
+	printf '%s\n' "$message" | tee -a "$LOG_FILE"
+}
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "Run this updater as root." >&2
+	exit 1
+fi
+
+for utility in curl php pkg service sha256; do
+	if ! command -v "$utility" >/dev/null 2>&1; then
+		echo "Required command not found: $utility" >&2
+		exit 1
+	fi
+done
+
+umask 077
+mkdir -p "$STATE_DIR"
+
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+	log "Another update check is already running; exiting."
+	exit 0
+fi
+
+WORK_DIR="$(mktemp -d /var/tmp/irminsul-update.XXXXXXXX)"
+cleanup() {
+	rm -rf "$WORK_DIR" "$LOCK_DIR"
+}
+trap cleanup EXIT HUP INT TERM
+
+API_HEADERS="${WORK_DIR}/api-headers"
+cat > "$API_HEADERS" <<'EOF'
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+User-Agent: irminsul-pfsense-updater
+EOF
+
+RELEASE_JSON="${WORK_DIR}/latest-release.json"
+log "Checking the latest published Irminsul pfSense release."
+if RELEASE_HTTP_STATUS="$(curl --fail --silent --show-error --location \
+	--retry 3 --retry-delay 2 --connect-timeout 15 \
+	--header @"$API_HEADERS" --output "$RELEASE_JSON" --write-out '%{http_code}' \
+	"${API_BASE}/releases/latest")"; then
+	:
+else
+	if [ "$RELEASE_HTTP_STATUS" = "404" ]; then
+		log "No published release exists yet; exiting."
+		exit 0
+	fi
+	log "GitHub release lookup failed (HTTP ${RELEASE_HTTP_STATUS:-unknown})."
+	exit 1
+fi
+
+if ! RELEASE_INFO="$(php -r '
+$release = json_decode(file_get_contents($argv[1]), true);
+if (!is_array($release) || !isset($release["assets"]) || !is_array($release["assets"])) {
+    fwrite(STDERR, "Invalid release response from GitHub.\n");
+    exit(1);
+}
+if (($release["draft"] ?? true) || ($release["prerelease"] ?? true)) {
+    exit(0);
+}
+$tag = (string) ($release["tag_name"] ?? "");
+if (!preg_match("/^irminsul-pfsense-build-[0-9]+-[0-9]+$/D", $tag)) {
+    fwrite(STDERR, "Latest release does not have an Irminsul pfSense build tag.\n");
+    exit(1);
+}
+$matches = [];
+foreach ($release["assets"] as $asset) {
+    $name = (string) ($asset["name"] ?? "");
+    if (!preg_match("/^pfSense-pkg-irminsul-[^\/]+\.pkg$/D", $name)) {
+        continue;
+    }
+    $url = (string) ($asset["browser_download_url"] ?? "");
+    $urlPrefix = "https://github.com/RafaelDiasCampos/irminsul-pfsense/releases/download/";
+    if (strncmp($url, $urlPrefix, strlen($urlPrefix)) !== 0) {
+        fwrite(STDERR, "Release asset URL does not match this repository.\n");
+        exit(1);
+    }
+    $digest = (string) ($asset["digest"] ?? "");
+    if ($digest !== "" && !preg_match("/^sha256:[a-f0-9]{64}$/i", $digest)) {
+        fwrite(STDERR, "GitHub returned an invalid release asset digest.\n");
+        exit(1);
+    }
+    $matches[] = [$name, $url, $digest];
+}
+if (count($matches) !== 1) {
+    fwrite(STDERR, "Expected exactly one pfSense package in the latest release.\n");
+    exit(1);
+}
+echo $tag . "\n" . implode("\n", $matches[0]);
+' "$RELEASE_JSON")"; then
+	log "Could not read the latest release."
+	exit 1
+fi
+
+if [ -z "$RELEASE_INFO" ]; then
+	log "The latest release is not a stable release; exiting."
+	exit 0
+fi
+
+RELEASE_TAG="$(printf '%s\n' "$RELEASE_INFO" | sed -n '1p')"
+PACKAGE_NAME="$(printf '%s\n' "$RELEASE_INFO" | sed -n '2p')"
+DOWNLOAD_URL="$(printf '%s\n' "$RELEASE_INFO" | sed -n '3p')"
+ASSET_DIGEST="$(printf '%s\n' "$RELEASE_INFO" | sed -n '4p')"
+
+if [ -f "$STATE_FILE" ] && [ "$(cat "$STATE_FILE")" = "$RELEASE_TAG" ]; then
+	log "Release ${RELEASE_TAG} is already installed; exiting."
+	exit 0
+fi
+
+PACKAGE_FILE="${WORK_DIR}/${PACKAGE_NAME}"
+log "Downloading ${PACKAGE_NAME} from release ${RELEASE_TAG}."
+curl --fail --silent --show-error --location --retry 3 --retry-delay 2 \
+	--connect-timeout 15 "$DOWNLOAD_URL" --output "$PACKAGE_FILE"
+
+if [ -n "$ASSET_DIGEST" ]; then
+	EXPECTED_DIGEST="${ASSET_DIGEST#sha256:}"
+	ACTUAL_DIGEST="$(sha256 -q "$PACKAGE_FILE")"
+	if [ "$(printf '%s' "$EXPECTED_DIGEST" | tr 'A-F' 'a-f')" != "$ACTUAL_DIGEST" ]; then
+		log "Package checksum does not match GitHub's SHA-256 digest."
+		exit 1
+	fi
+fi
+
+log "Installing ${PACKAGE_NAME}."
+pkg -y add -f -M "$PACKAGE_FILE"
+
+log "Restarting the irminsul service."
+service irminsul restart
+
+STATE_TMP="${STATE_FILE}.tmp.$$"
+printf '%s\n' "$RELEASE_TAG" > "$STATE_TMP"
+chmod 600 "$STATE_TMP"
+mv -f "$STATE_TMP" "$STATE_FILE"
+log "Installed release ${RELEASE_TAG}."
