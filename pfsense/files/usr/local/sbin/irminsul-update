@@ -139,7 +139,7 @@ if [ -n "$ASSET_DIGEST" ]; then
 fi
 
 log "Installing ${PACKAGE_NAME}."
-pkg -y add -f -M "$PACKAGE_FILE"
+env ASSUME_ALWAYS_YES=yes pkg add -f -M "$PACKAGE_FILE"
 
 log "Restarting the irminsul service."
 service irminsul restart
