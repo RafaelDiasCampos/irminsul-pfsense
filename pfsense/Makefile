@@ -1,5 +1,5 @@
 PORTNAME= pfSense-pkg-irminsul
-PORTVERSION= 0.2.3
+PORTVERSION= 0.2.4
 CATEGORIES= net
 MAINTAINER= konkers@konkers.net
 COMMENT= Genshin Impact GOOD exporter for pfSense
