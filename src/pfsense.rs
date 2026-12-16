@@ -126,23 +126,36 @@ fn handle_packet(
 ) -> Result<()> {
     let commands = match sniffer.receive_packet(packet) {
         Some(GamePacket::Connection(ConnectionPacket::HandshakeRequested)) => {
-            *active_uid = fallback_uid;
+            let reusing_uid = active_uid.is_some();
+            if active_uid.is_none() {
+                *active_uid = fallback_uid;
+            }
             *pending_inventory = PendingInventory::default();
             tracing::info!(
                 target: "irminsul_pfsense::events",
                 "New connection detected"
             );
-            if let Some(uid) = fallback_uid {
-                tracing::info!(
-                    target: "irminsul_pfsense::events",
-                    uid,
-                    "Using configured fallback UID"
-                );
+            if let Some(uid) = *active_uid {
+                if reusing_uid {
+                    tracing::info!(
+                        target: "irminsul_pfsense::events",
+                        uid,
+                        "Reusing last known UID for this connection"
+                    );
+                } else {
+                    tracing::info!(
+                        target: "irminsul_pfsense::events",
+                        uid,
+                        "Using configured fallback UID"
+                    );
+                }
             }
             return Ok(());
         }
         Some(GamePacket::Connection(ConnectionPacket::Disconnected)) => {
-            *active_uid = fallback_uid;
+            if active_uid.is_none() {
+                *active_uid = fallback_uid;
+            }
             *pending_inventory = PendingInventory::default();
             return Ok(());
         }
@@ -152,6 +165,7 @@ fn handle_packet(
 
     for command in commands {
         let player_identity = parse_player_identity(&command);
+        let identity_notification_received = player_identity.is_some();
         let player_name = parse_player_name(&command);
         let packet_uid = player_identity
             .as_ref()
@@ -171,14 +185,17 @@ fn handle_packet(
             if let Some(name) = account_name {
                 if account.name.as_ref() != Some(&name) {
                     store_latest_account_name(export_dir, uid, &name)?;
-                    tracing::info!(
-                        target: "irminsul_pfsense::events",
-                        uid,
-                        account_name = %name,
-                        "Account identified"
-                    );
                     account.name = Some(name);
                 }
+            }
+
+            if uid_changed || identity_notification_received {
+                tracing::info!(
+                    target: "irminsul_pfsense::events",
+                    uid,
+                    account_name = account.name.as_deref().unwrap_or(""),
+                    "Account identified"
+                );
             }
 
             if uid_changed {

@@ -18,7 +18,9 @@ authenticated to the WebGUI and offers a per-UID **Copy JSON** button. Packet
 capture skips non-Ethernet pseudo-devices and drops identical UDP payloads seen
 in the same direction on the same game port within a 10 ms window.
 It associates notifications without a UID with the latest UID seen on that
-connection and resets that association on reconnect.
+connection and retains the last UID across game reconnects within the service
+process. A newly received UID replaces it. If the player switches accounts and
+the new session provides no UID, the retained UID may be used for that session.
 The service appends concise connection and artifact-data events to
 `/var/log/irminsul.log` without daily rotation.
 
