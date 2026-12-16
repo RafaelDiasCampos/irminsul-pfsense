@@ -2,12 +2,15 @@
 
 The pfSense package adds the **Services > Irminsul** page and a background
 packet-capture service. The service reads Genshin game packets, identifies the
-player UID and nickname from the player-data notification, uses the UID as the
-account key, and atomically replaces
+player UID and nickname from `WorldPlayerInfoNotify` (protocol 7.3), and uses
+the UID as the account key. It also falls back to `PacketHead.user_id` when an
+identity notification is absent. If neither packet source provides a UID, you
+can configure a last-resort UID in pfSense's rc configuration. The service
+atomically replaces
 `/var/db/irminsul/exports/<UID>.json` whenever it has both an inventory and a
 character list for that UID. It stores the in-game account name in a matching
-`<UID>.name` file and holds inventory packets until the account UID arrives.
-It does not keep timestamped export history.
+`<UID>.name` file and buffers inventory packets until a UID is available. It
+does not keep timestamped export history.
 
 The JSON files are kept outside the web root with root-only directory and file
 permissions. The pfSense page reads those files after the administrator has
@@ -18,6 +21,18 @@ It associates notifications without a UID with the latest UID seen on that
 connection and resets that association on reconnect.
 The service appends concise connection and artifact-data events to
 `/var/log/irminsul.log` without daily rotation.
+
+If the capture never provides a UID in either the identity notification or
+packet header, configure a known account UID as the last resort and restart the
+service:
+
+```sh
+sysrc irminsul_fallback_uid=615783134
+service irminsul restart
+```
+
+The fallback UID is provisional: if the capture later identifies a different
+UID, the service reprocesses the buffered inventory under that UID.
 
 ## Build and install
 

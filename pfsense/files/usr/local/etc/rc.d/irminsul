@@ -13,6 +13,12 @@ load_rc_config "${name}"
 
 command="/usr/sbin/daemon"
 command_args="-c -f -P /var/run/${name}.pid /usr/local/sbin/irminsul-pfsense --export-dir /var/db/irminsul/exports"
+if [ -n "${irminsul_fallback_uid:-}" ]; then
+	case "$irminsul_fallback_uid" in
+		*[!0-9]*) err 1 "irminsul_fallback_uid must contain only digits" ;;
+		*) command_args="${command_args} --fallback-uid ${irminsul_fallback_uid}" ;;
+	esac
+fi
 pidfile="/var/run/${name}.pid"
 start_precmd="${name}_prestart"
 

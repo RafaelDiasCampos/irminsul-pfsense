@@ -34,6 +34,10 @@ struct Args {
     /// Directory where the latest GOOD JSON export for each Genshin UID is stored.
     #[arg(long, default_value = DEFAULT_EXPORT_DIR)]
     export_dir: PathBuf,
+
+    /// UID to use when neither the packet header nor player identity message provides one.
+    #[arg(long)]
+    fallback_uid: Option<u32>,
 }
 
 struct AccountData {
@@ -61,6 +65,9 @@ async fn main() -> Result<()> {
         .init();
 
     let args = Args::parse();
+    if args.fallback_uid == Some(0) {
+        return Err(anyhow!("fallback UID must be nonzero"));
+    }
     prepare_export_dir(&args.export_dir)?;
     let game_data = Arc::new(load_game_data()?);
     let mut sniffer = GameSniffer::new().set_initial_keys(load_keys()?);
@@ -91,6 +98,7 @@ async fn main() -> Result<()> {
                         &mut pending_inventory,
                         &game_data,
                         &args.export_dir,
+                        args.fallback_uid,
                     ) {
                         tracing::error!(%error, "Unable to process captured packet");
                     }
@@ -114,19 +122,27 @@ fn handle_packet(
     pending_inventory: &mut PendingInventory,
     game_data: &Arc<anime_game_data::AnimeGameData>,
     export_dir: &Path,
+    fallback_uid: Option<u32>,
 ) -> Result<()> {
     let commands = match sniffer.receive_packet(packet) {
         Some(GamePacket::Connection(ConnectionPacket::HandshakeRequested)) => {
-            *active_uid = None;
+            *active_uid = fallback_uid;
             *pending_inventory = PendingInventory::default();
             tracing::info!(
                 target: "irminsul_pfsense::events",
                 "New connection detected"
             );
+            if let Some(uid) = fallback_uid {
+                tracing::info!(
+                    target: "irminsul_pfsense::events",
+                    uid,
+                    "Using configured fallback UID"
+                );
+            }
             return Ok(());
         }
         Some(GamePacket::Connection(ConnectionPacket::Disconnected)) => {
-            *active_uid = None;
+            *active_uid = fallback_uid;
             *pending_inventory = PendingInventory::default();
             return Ok(());
         }
@@ -136,16 +152,23 @@ fn handle_packet(
 
     for command in commands {
         let player_identity = parse_player_identity(&command);
+        let player_name = parse_player_name(&command);
         let packet_uid = player_identity
             .as_ref()
             .map(|(uid, _)| *uid)
-            .or_else(|| parse_packet_head_uid(&command));
+            .or_else(|| parse_packet_head_uid(&command))
+            .or_else(|| player_name.as_ref().and(*active_uid));
 
         if let Some(uid) = packet_uid {
+            let uid_changed = *active_uid != Some(uid);
             *active_uid = Some(uid);
 
             let account = account_for_uid(accounts, uid, game_data);
-            if let Some((_, name)) = player_identity {
+            let account_name = player_identity
+                .as_ref()
+                .and_then(|(_, name)| name.clone())
+                .or(player_name);
+            if let Some(name) = account_name {
                 if account.name.as_ref() != Some(&name) {
                     store_latest_account_name(export_dir, uid, &name)?;
                     tracing::info!(
@@ -158,13 +181,15 @@ fn handle_packet(
                 }
             }
 
-            if let Some(avatars) = pending_inventory.avatars.take() {
-                account.player_data.process_characters(&avatars);
-                account.has_characters = true;
-            }
-            if let Some(items) = pending_inventory.items.take() {
-                account.player_data.process_items(&items);
-                account.has_items = true;
+            if uid_changed {
+                if let Some(avatars) = pending_inventory.avatars.as_deref() {
+                    account.player_data.process_characters(avatars);
+                    account.has_characters = true;
+                }
+                if let Some(items) = pending_inventory.items.as_deref() {
+                    account.player_data.process_items(items);
+                    account.has_items = true;
+                }
             }
             store_export_if_ready(export_dir, uid, account)?;
         }
@@ -175,13 +200,14 @@ fn handle_packet(
             continue;
         }
 
+        if let Some(avatars) = avatars.as_ref() {
+            pending_inventory.avatars = Some(avatars.clone());
+        }
+        if let Some(items) = items.as_ref() {
+            pending_inventory.items = Some(items.clone());
+        }
+
         let Some(uid) = *active_uid else {
-            if let Some(avatars) = avatars {
-                pending_inventory.avatars = Some(avatars);
-            }
-            if let Some(items) = items {
-                pending_inventory.items = Some(items);
-            }
             continue;
         };
 
@@ -243,11 +269,72 @@ fn parse_packet_head_uid(command: &GameCommand) -> Option<u32> {
         .filter(|uid| *uid != 0)
 }
 
-fn parse_player_identity(command: &GameCommand) -> Option<(u32, String)> {
-    // PlayerDataNotify (20401) carries the authoritative player UID and nickname
-    // in its field 14 PlayerData message. PacketHead.user_id is not populated in
-    // the server notifications that arrive with the inventory.
-    const PLAYER_DATA_NOTIFY: u16 = 20401;
+fn parse_player_identity(command: &GameCommand) -> Option<(u32, Option<String>)> {
+    // In protocol 7.3, WorldPlayerInfoNotify carries the player's UID list in
+    // field 1 and OnlinePlayerInfo messages in field 4. PlayerDataNotify only
+    // carries the nickname; it does not carry the UID.
+    const WORLD_PLAYER_INFO_NOTIFY: u16 = 2548;
+    if command.command_id != WORLD_PLAYER_INFO_NOTIFY {
+        return None;
+    }
+
+    let header_len = usize::from(command.header_len);
+    let body = command.proto_data.get(header_len..)?;
+    let world_info = Unk::parse_from_bytes(body).ok()?;
+
+    let mut player_uids = Vec::new();
+    let mut online_players = Vec::new();
+    for (field_number, value) in world_info.unknown_fields().iter() {
+        match (field_number, value) {
+            (1, UnknownValueRef::Varint(uid)) => player_uids.push(u32::try_from(uid).ok()?),
+            (1, UnknownValueRef::LengthDelimited(bytes)) => {
+                let decoded = decode_packed_varints(bytes)?
+                    .into_iter()
+                    .map(u32::try_from)
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .ok()?;
+                player_uids.extend(decoded);
+            }
+            (4, UnknownValueRef::LengthDelimited(bytes)) => {
+                let player = Unk::parse_from_bytes(bytes).ok()?;
+                let uid = u32::try_from(unknown_varint(&player, 1)?).ok()?;
+                let name = std::str::from_utf8(unknown_bytes(&player, 2)?).ok()?;
+                if uid != 0
+                    && !name.is_empty()
+                    && name.len() <= 256
+                    && !name.chars().any(char::is_control)
+                {
+                    online_players.push((uid, name.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    player_uids.retain(|uid| *uid != 0);
+    player_uids.sort_unstable();
+    player_uids.dedup();
+
+    // Do not guess which account owns the inventory when the world lists
+    // multiple players. A single UID in the packet is unambiguous; if field 1
+    // is absent, one OnlinePlayerInfo entry is also sufficient.
+    let uid = match player_uids.as_slice() {
+        [uid] => *uid,
+        [] => match online_players.as_slice() {
+            [(uid, _)] => *uid,
+            _ => return None,
+        },
+        _ => return None,
+    };
+
+    let name = online_players
+        .into_iter()
+        .find_map(|(player_uid, name)| (player_uid == uid).then_some(name));
+    Some((uid, name))
+}
+
+fn parse_player_name(command: &GameCommand) -> Option<String> {
+    const PLAYER_DATA_NOTIFY: u16 = 28404;
     if command.command_id != PLAYER_DATA_NOTIFY {
         return None;
     }
@@ -255,27 +342,37 @@ fn parse_player_identity(command: &GameCommand) -> Option<(u32, String)> {
     let header_len = usize::from(command.header_len);
     let body = command.proto_data.get(header_len..)?;
     let notification = Unk::parse_from_bytes(body).ok()?;
-    let player_data = unknown_bytes(&notification, 14)?;
-    let player_data = Unk::parse_from_bytes(player_data).ok()?;
-    let uid = u32::try_from(unknown_varint(&player_data, 1)?).ok()?;
-    if uid == 0 {
-        return None;
-    }
-
-    let name_bytes = unknown_bytes(&player_data, 2)?;
-    let name = std::str::from_utf8(name_bytes).ok()?;
+    let name = std::str::from_utf8(unknown_bytes(&notification, 14)?).ok()?;
     if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
         return None;
     }
+    Some(name.to_owned())
+}
 
-    // The same UID also appears as a length-delimited varint in field 5. Check
-    // it when present to avoid accepting a partial or mismatched message.
-    let outer_uid = unknown_bytes(&notification, 5).and_then(decode_single_varint);
-    if outer_uid.is_some_and(|outer_uid| outer_uid != u64::from(uid)) {
-        return None;
+fn decode_packed_varints(data: &[u8]) -> Option<Vec<u64>> {
+    let mut values = Vec::new();
+    let mut offset = 0;
+    while offset < data.len() {
+        let mut value = 0u64;
+        let mut complete = false;
+        for index in 0..10 {
+            let byte = *data.get(offset)?;
+            offset += 1;
+            if index == 9 && byte > 1 {
+                return None;
+            }
+            value |= u64::from(byte & 0x7f) << (index * 7);
+            if byte & 0x80 == 0 {
+                complete = true;
+                break;
+            }
+        }
+        if !complete {
+            return None;
+        }
+        values.push(value);
     }
-
-    Some((uid, name.to_owned()))
+    Some(values)
 }
 
 fn unknown_bytes<'a>(message: &'a Unk, field_number: u32) -> Option<&'a [u8]> {
@@ -290,24 +387,6 @@ fn unknown_varint(message: &Unk, field_number: u32) -> Option<u64> {
         UnknownValueRef::Varint(value) => Some(value),
         _ => None,
     }
-}
-
-fn decode_single_varint(data: &[u8]) -> Option<u64> {
-    let mut value = 0u64;
-    for (index, byte) in data.iter().copied().enumerate() {
-        let shift = index * 7;
-        if shift >= 64 {
-            return None;
-        }
-        if shift == 63 && byte > 1 {
-            return None;
-        }
-        value |= u64::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return (index + 1 == data.len()).then_some(value);
-        }
-    }
-    None
 }
 
 fn prepare_export_dir(export_dir: &Path) -> Result<()> {
