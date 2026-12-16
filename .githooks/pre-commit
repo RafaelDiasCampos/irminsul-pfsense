@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Generate from the same Cargo files that will be committed, and avoid
+# automatically staging unrelated edits to either Makefile.
+if ! git diff --quiet -- Cargo.toml Cargo.lock pfsense/Makefile pfsense/Makefile.crates; then
+    echo "Stage or resolve unstaged Cargo and pfSense Makefile changes before committing." >&2
+    exit 1
+fi
+
+python3 pfsense/update-makefiles.py
+git add -- pfsense/Makefile pfsense/Makefile.crates

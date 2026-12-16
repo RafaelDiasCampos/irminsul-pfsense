@@ -24,6 +24,24 @@ the new session provides no UID, the retained UID may be used for that session.
 The service appends concise connection and artifact-data events to
 `/var/log/irminsul.log` without daily rotation.
 
+### Troubleshoot capture and inventory parsing
+
+For packet and parser diagnostics, stop the background service and run the
+binary in the foreground as root:
+
+```sh
+service irminsul stop
+/usr/local/sbin/irminsul-pfsense -v
+```
+
+`-v` prints debug diagnostics to the terminal. Use `-vv` for trace-level
+output, which is substantially more detailed. The file at
+`/var/log/irminsul.log` remains limited to concise service events. During
+inventory troubleshooting, look for `AvatarDataNotify` and `PlayerStoreNotify`
+messages and decode warnings in the terminal output. Press Ctrl-C to stop the
+foreground process, then run `service irminsul start` to resume the background
+service.
+
 If the capture never provides a UID in either the identity notification or
 packet header, configure a known account UID as the last resort and restart the
 service:
@@ -39,10 +57,44 @@ UID, the service reprocesses the buffered inventory under that UID.
 ## Build and install
 
 pfSense packages are FreeBSD ports. Build on a FreeBSD host or VM matching the
-target pfSense release. `Makefile.crates` pins the Cargo registry and Git
-dependencies from `Cargo.lock`; regenerate that list with `make cargo-crates`
-when updating the lockfile. For a published source release, set `PORTVERSION`
-and `GH_TAGNAME` to a tag that contains the pfSense service before building.
+target pfSense release.
+
+### Synchronize package metadata before committing
+
+After updating `Cargo.toml` or `Cargo.lock`, run from the repository root:
+
+```sh
+./pfsense/update-makefiles.py
+git add pfsense/Makefile pfsense/Makefile.crates
+```
+
+The script requires Python 3.11 or newer (no third-party dependencies) and
+works offline on Linux or FreeBSD. It regenerates `Makefile.crates` from every
+registry and Git dependency pinned in `Cargo.lock` and synchronizes
+`PORTVERSION` in `Makefile` with the app version in `Cargo.toml`. The existing
+`GH_TAGNAME` automatically follows `PORTVERSION`. Update the Cargo lockfile
+first when changing dependencies, and commit the two generated Makefiles
+together with the Cargo changes.
+
+Use `./pfsense/update-makefiles.py --check` to verify synchronization without
+changing files. This is also run by the pfSense GitHub Actions workflow before
+starting the FreeBSD build.
+
+To run the updater automatically before every local commit, enable the
+repository's version-controlled Git hook once per clone:
+
+```sh
+git config --local core.hooksPath .githooks
+```
+
+The hook regenerates and stages the two pfSense Makefiles. Stage your Cargo and
+Makefile changes first; the hook refuses to run if any of these files differ
+from the staging area, to avoid committing unrelated or partially staged edits.
+If you already use a custom hooks directory, integrate the hook there instead
+of overriding that configuration. To restore Git's default hooks directory,
+run `git config --local --unset core.hooksPath`.
+
+### Build the package
 
 To build the current checkout locally, run the package build script on a
 FreeBSD host or VM matching the target pfSense ABI:
@@ -77,54 +129,32 @@ pkg add -M /tmp/pfSense-pkg-irminsul-0.2.3.pkg
 `-M` skips dependency checks for that install. After installation, check that
 the binary resolves its libraries with `ldd /usr/local/sbin/irminsul-pfsense`.
 
-### Run the same build from Linux
+### Run the build from Linux
 
-The workflow downloads the rolling FreeBSD 16.0-CURRENT amd64
-`BASIC-CLOUDINIT` UFS qcow2 image from the
-[FreeBSD VM image directory](https://download.freebsd.org/ftp/snapshots/VM-IMAGES/16.0-CURRENT/amd64/Latest/)
-and verifies it against FreeBSD's SHA512 checksum. It attaches a NoCloud seed
-with SSH and DHCP settings, boots the VM in QEMU, copies the source over SSH,
-builds the package there, and copies the `.pkg` back to `dist/`.
-
-On Linux, the workflow can be run locally with Docker Engine and `act`. On
-Arch Linux, install them with:
+From the repository root, run:
 
 ```sh
-sudo pacman -Syu docker act
-sudo systemctl enable --now docker
-sudo usermod -aG docker "$USER"
-newgrp docker
+./pfsense/build-package-linux.sh
 ```
 
-From the repository root, run the FreeBSD 16 package job:
+The script runs directly on Linux and uses QEMU to boot the same rolling
+FreeBSD 16.0-CURRENT amd64 `BASIC-CLOUDINIT` UFS image used by the workflow. It
+verifies the image against FreeBSD's SHA512 checksum, builds the package in the
+FreeBSD VM, and copies the `.pkg` to `dist/`. The Linux host needs `curl`,
+`python3`, `sha512sum`, `xz`, `xorriso`, OpenSSH, `tar`, and QEMU
+(`qemu-img` and `qemu-system-x86_64`). KVM is used when available; otherwise
+QEMU falls back to software emulation.
 
-```sh
-act workflow_dispatch \
-  -W .github/workflows/pfsense.yml \
-  -j build-pfsense-package \
-  -P ubuntu-24.04=catthehacker/ubuntu:act-latest
-```
+The verified compressed VM image is cached in
+`.cache/pfsense-freebsd-vm/` and reused on later runs. If FreeBSD publishes a
+new image checksum, the script downloads and verifies the replacement. Set
+`FREEBSD_VM_CACHE_DIR` to change the cache location. Set `KEEP_BUILD_DIR=1` to
+preserve temporary VM files and the serial log for debugging. You can adjust
+the VM with `VM_MEMORY_MB`, `VM_CPUS`, `VM_DISK_SIZE`, and `SSH_PORT`.
 
-The package is copied to `dist/`. The workflow boots the installer ISO with
-QEMU. Local runs are much faster with KVM available; without it, QEMU falls
-back to software emulation. The release publishing step is skipped under
-`act`; to publish a release, run the workflow manually on GitHub from `main`.
-If QEMU does not work on your host, use the native FreeBSD instructions above
-or run the workflow on GitHub Actions.
-
-On an Ubuntu or Debian host, you can skip the Ubuntu runner container entirely
-and run the job directly on the host. This avoids downloading any Ubuntu runner
-image, but still builds and boots the FreeBSD VM:
-
-```sh
-act workflow_dispatch \
-  -W .github/workflows/pfsense.yml \
-  -j build-pfsense-package \
-  -P ubuntu-24.04=-self-hosted
-```
-
-This direct mode uses the host's `apt-get` and `sudo`, matching the workflow's
-runner setup. Do not use it unchanged on Arch; use the container command above.
+The script does not need Docker, `act`, or an Ubuntu runner. The GitHub
+workflow still uses its Ubuntu runner to orchestrate the same FreeBSD build;
+when manually triggered from `main`, that workflow also publishes a release.
 
 The GitHub Actions workflow named **pfSense package** targets pfSense 26.10 and
 checks out the `devel` branch of Netgate's FreeBSD ports tree. Push and pull

@@ -17,6 +17,7 @@ use clap::Parser;
 use protobuf::{Message, UnknownValueRef};
 use tokio::time::sleep;
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 
 use crate::capture::{BackendType, create_capture};
 use crate::player_data::{AvatarInfo, ExportSettings, Item, PlayerData};
@@ -38,6 +39,10 @@ struct Args {
     /// UID to use when neither the packet header nor player identity message provides one.
     #[arg(long)]
     fallback_uid: Option<u32>,
+
+    /// Print verbose diagnostics to stderr; repeat for trace-level output.
+    #[arg(short, long, action = clap::ArgAction::Count)]
+    verbose: u8,
 }
 
 struct AccountData {
@@ -55,16 +60,9 @@ struct PendingInventory {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let appender = tracing_appender::rolling::never("/var/log", "irminsul.log");
-    tracing_subscriber::fmt()
-        .compact()
-        .with_env_filter(EnvFilter::new("off,irminsul_pfsense::events=info"))
-        .with_writer(appender)
-        .with_ansi(false)
-        .with_target(false)
-        .init();
-
     let args = Args::parse();
+    init_logging(args.verbose);
+
     if args.fallback_uid == Some(0) {
         return Err(anyhow!("fallback UID must be nonzero"));
     }
@@ -111,6 +109,30 @@ async fn main() -> Result<()> {
         }
         drop(capture);
         sleep(CAPTURE_RETRY_DELAY).await;
+    }
+}
+
+fn init_logging(verbose: u8) {
+    let appender = tracing_appender::rolling::never("/var/log", "irminsul.log");
+    let file_layer = tracing_subscriber::fmt::layer()
+        .compact()
+        .with_writer(appender)
+        .with_ansi(false)
+        .with_target(false)
+        .with_filter(EnvFilter::new("off,irminsul_pfsense::events=info"));
+    let subscriber = tracing_subscriber::registry().with(file_layer);
+
+    if verbose == 0 {
+        subscriber.init();
+    } else {
+        let console_filter = if verbose == 1 { "debug" } else { "trace" };
+        let console_layer = tracing_subscriber::fmt::layer()
+            .compact()
+            .with_writer(std::io::stderr)
+            .with_ansi(false)
+            .with_target(true)
+            .with_filter(EnvFilter::new(console_filter));
+        subscriber.with(console_layer).init();
     }
 }
 
@@ -164,6 +186,12 @@ fn handle_packet(
     };
 
     for command in commands {
+        if command.command_id == 3249 {
+            tracing::debug!("AvatarDataNotify command received");
+        } else if command.command_id == 28546 {
+            tracing::debug!("PlayerStoreNotify command received");
+        }
+
         let player_identity = parse_player_identity(&command);
         let identity_notification_received = player_identity.is_some();
         let player_name = parse_player_name(&command);
@@ -213,6 +241,17 @@ fn handle_packet(
 
         let avatars = matches_avatar_packet(&command);
         let items = matches_item_packet(&command);
+        if command.command_id == 3249 {
+            match avatars.as_ref() {
+                Some(avatars) => tracing::debug!(count = avatars.len(), "Avatar inventory decoded"),
+                None => tracing::warn!("AvatarDataNotify did not decode to a usable inventory"),
+            }
+        } else if command.command_id == 28546 {
+            match items.as_ref() {
+                Some(items) => tracing::debug!(count = items.len(), "Item inventory decoded"),
+                None => tracing::warn!("PlayerStoreNotify did not decode to a usable inventory"),
+            }
+        }
         if avatars.is_none() && items.is_none() {
             continue;
         }

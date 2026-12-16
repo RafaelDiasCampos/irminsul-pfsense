@@ -20,11 +20,18 @@ For package details, local build instructions, and pfSense setup, see
 
 ## Build
 
+Before committing Cargo dependency or version changes, synchronize the pfSense
+package metadata with `./pfsense/update-makefiles.py` (Python 3.11 or newer).
+
 Build on a FreeBSD host or VM compatible with the target pfSense release:
 
 ```sh
 sh pfsense/build-package.sh
 ```
+
+On Linux, use `./pfsense/build-package-linux.sh` to run the same build in a
+FreeBSD QEMU VM without Docker or `act`. See
+[pfsense/README.md](pfsense/README.md) for dependencies and options.
 
 The GitHub Actions workflow builds the same package in a FreeBSD 16 VM. Push
 and pull request runs check the build; a manual run from `main` also creates a

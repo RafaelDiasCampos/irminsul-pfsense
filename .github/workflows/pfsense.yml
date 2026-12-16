@@ -37,6 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Check pfSense package metadata
+        run: python3 pfsense/update-makefiles.py --check
+
       - name: Require main for release runs
         if: github.event_name == 'workflow_dispatch'
         run: |

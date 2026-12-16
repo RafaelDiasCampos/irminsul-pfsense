@@ -1,4 +1,4 @@
-# Generated from the repository Cargo.lock with `make cargo-crates`.
+# Generated from Cargo.lock by pfsense/update-makefiles.py.
 CARGO_CRATES= \
 	ab_glyph-0.2.32 \
 	ab_glyph_rasterizer-0.1.10 \
@@ -623,5 +623,5 @@ CARGO_CRATES= \
 	zvariant_derive-5.9.2 \
 	zvariant_utils-3.3.0 \
 	anime-game-data@git+https://github.com/konkers/anime-game-data?rev=dfc03cdb5e27807a876b8d4dff17b3f67a320f5c\#dfc03cdb5e27807a876b8d4dff17b3f67a320f5c \
-	auto-artifactarium@git+https://github.com/konkers/auto-artifactarium?rev=7dafbf0af0bfece23e46382dd3f991d39a5436ac\#7dafbf0af0bfece23e46382dd3f991d39a5436ac \
+	auto-artifactarium@git+https://github.com/konkers/auto-artifactarium?rev=971b063d65e1ab8a6a411f25422c7a01d4af783c\#971b063d65e1ab8a6a411f25422c7a01d4af783c \
 	kcp@git+https://github.com/hashblen/mhy-kcp\#1acf4ba5938ff91f7f2d2a31e16bf1f8d2db9c8f
