@@ -1,2 +1,4 @@
 /target
 /docs/book
+/dist/
+*.pcapng

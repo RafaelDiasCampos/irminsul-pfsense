@@ -1,0 +1,3 @@
+Irminsul captures Genshin Impact inventory traffic on pfSense and keeps the
+latest Genshin Optimizer GOOD JSON export for each player UID. The Services
+menu page lists the exports and can copy them to the browser clipboard.

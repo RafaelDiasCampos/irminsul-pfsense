@@ -1,0 +1,223 @@
+name: pfSense package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - data/**
+      - pfsense/**
+      - src/**
+      - .github/workflows/pfsense.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - build.rs
+      - data/**
+      - pfsense/**
+      - src/**
+      - .github/workflows/pfsense.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-pfsense-package:
+    name: FreeBSD 16 package
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      FREEBSD16_VM_IMAGE: FreeBSD-16.0-CURRENT-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz
+      FREEBSD16_VM_BASE_URL: https://download.freebsd.org/ftp/snapshots/VM-IMAGES/16.0-CURRENT/amd64/Latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install QEMU and xorriso
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 qemu-utils xorriso xz-utils
+
+      - name: Download and verify FreeBSD 16 VM image
+        run: |
+          set -euo pipefail
+          checksum_path="$RUNNER_TEMP/CHECKSUM.SHA512"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "$FREEBSD16_VM_BASE_URL/CHECKSUM.SHA512" \
+            --output "$checksum_path"
+          read -r expected_sha512 < <(python3 - "$checksum_path" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+
+          prefix = "FreeBSD-16.0-CURRENT-amd64-BASIC-CLOUDINIT-"
+          suffix = "-ufs.qcow2.xz"
+          checksums = []
+          for line in Path(sys.argv[1]).read_text().splitlines():
+              match = re.fullmatch(r"SHA512 \(([^)]+)\) = ([0-9a-fA-F]{128})", line)
+              if match and match.group(1).startswith(prefix) and match.group(1).endswith(suffix):
+                  checksums.append(match.group(2).lower())
+
+          if len(checksums) != 1:
+              raise SystemExit(
+                  f"Expected one current FreeBSD 16 BASIC-CLOUDINIT UFS qcow2 checksum, "
+                  f"found {len(checksums)}."
+              )
+          print(checksums[0])
+          PY
+          )
+          image_xz="$RUNNER_TEMP/$FREEBSD16_VM_IMAGE"
+          image_path="$RUNNER_TEMP/freebsd16-builder.qcow2"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "$FREEBSD16_VM_BASE_URL/$FREEBSD16_VM_IMAGE" \
+            --output "$image_xz"
+          printf '%s  %s\n' "$expected_sha512" "$image_xz" | sha512sum --check -
+          xz --decompress --stdout "$image_xz" > "$image_path"
+
+      - name: Create FreeBSD cloud-init seed
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_key="$RUNNER_TEMP/freebsd16-builder"
+          seed_dir="$RUNNER_TEMP/freebsd16-cloud-init"
+          seed_iso="$RUNNER_TEMP/freebsd16-cloud-init.iso"
+          ssh-keygen -q -t ed25519 -N '' \
+            -C github-actions-freebsd-builder -f "$ssh_key"
+          SSH_PUBLIC_KEY_FILE="$ssh_key.pub" \
+            CLOUD_INIT_DIR="$seed_dir" \
+            python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          key = Path(os.environ["SSH_PUBLIC_KEY_FILE"]).read_text().strip()
+          cloud_init = Path(os.environ["CLOUD_INIT_DIR"])
+          cloud_init.mkdir(parents=True, exist_ok=True)
+          (cloud_init / "meta-data").write_text(
+              "instance-id: irminsul-freebsd16-builder\n"
+              "local-hostname: irminsul-freebsd16-builder\n"
+              f"public_keys:\n  - {key}\n"
+          )
+          (cloud_init / "user-data").write_text(f'''#cloud-config
+          disable_root: false
+          ssh_pwauth: false
+          ssh_authorized_keys:
+            - {key}
+          network:
+            ethernets:
+              vtnet0:
+                dhcp4: true
+          runcmd:
+            - gpart resize -i 3 vtbd0
+            - growfs -y /dev/vtbd0p3
+            - sysrc ifconfig_vtnet0=DHCP
+            - sysrc sshd_enable=YES
+            - service sshd start
+          ''')
+          PY
+          xorriso -as mkisofs -quiet -V cidata -J -r \
+            -o "$seed_iso" "$seed_dir"
+
+      - name: Install and build package in FreeBSD 16
+        run: |
+          set -euo pipefail
+          disk_path="$RUNNER_TEMP/freebsd16-builder.qcow2"
+          seed_iso="$RUNNER_TEMP/freebsd16-cloud-init.iso"
+          qemu_pidfile="$RUNNER_TEMP/freebsd16-builder.pid"
+          serial_log="$RUNNER_TEMP/freebsd16-serial.log"
+          ssh_key="$RUNNER_TEMP/freebsd16-builder"
+          ssh_args=(
+            -i "$ssh_key"
+            -p 10022
+            -o BatchMode=yes
+            -o ConnectTimeout=5
+            -o StrictHostKeyChecking=no
+            -o UserKnownHostsFile=/dev/null
+          )
+
+          if [ -c /dev/kvm ]; then
+            sudo chmod o+rw /dev/kvm
+          fi
+          if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+            qemu_acceleration=(-enable-kvm)
+            echo "Using KVM acceleration."
+          else
+            qemu_acceleration=()
+            echo "KVM is unavailable; QEMU will use software emulation."
+          fi
+
+          qemu-img resize "$disk_path" 32G
+          qemu-system-x86_64 \
+            "${qemu_acceleration[@]}" \
+            -name freebsd16-irminsul-builder \
+            -m 6144 \
+            -smp 2 \
+            -drive "file=$disk_path,format=qcow2,if=virtio" \
+            -drive "file=$seed_iso,format=raw,media=cdrom,readonly=on" \
+            -boot order=c \
+            -netdev user,id=net0,hostfwd=tcp:127.0.0.1:10022-:22 \
+            -device virtio-net-pci,netdev=net0 \
+            -display none \
+            -serial "file:$serial_log" \
+            -monitor none \
+            -daemonize \
+            -pidfile "$qemu_pidfile"
+
+          cleanup() {
+            if [ -f "$qemu_pidfile" ]; then
+              kill "$(cat "$qemu_pidfile")" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          ssh_ready=false
+          for attempt in $(seq 1 240); do
+            if ssh "${ssh_args[@]}" root@127.0.0.1 true 2>/dev/null; then
+              ssh_ready=true
+              break
+            fi
+            if ! kill -0 "$(cat "$qemu_pidfile")" 2>/dev/null; then
+              echo "The FreeBSD VM exited before SSH became available." >&2
+              cat "$serial_log" >&2 || true
+              exit 1
+            fi
+            sleep 10
+          done
+          if [ "$ssh_ready" != true ]; then
+            echo "Timed out waiting for the FreeBSD VM to finish installing." >&2
+            cat "$serial_log" >&2 || true
+            exit 1
+          fi
+
+          tar -C "$GITHUB_WORKSPACE" \
+            --exclude='./.git' \
+            --exclude='./dist' \
+            -cf - . |
+            ssh "${ssh_args[@]}" root@127.0.0.1 \
+              'mkdir -p /workspace && tar -C /workspace -xf -'
+          ssh "${ssh_args[@]}" root@127.0.0.1 \
+            'cd /workspace && sh pfsense/build-package.sh'
+
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          package_path="$(ssh "${ssh_args[@]}" root@127.0.0.1 \
+            "find /workspace/dist -maxdepth 1 -type f -name 'pfSense-pkg-irminsul-*.pkg' -print -quit")"
+          if [ -z "$package_path" ]; then
+            echo "FreeBSD build completed without producing a package." >&2
+            exit 1
+          fi
+          scp -i "$ssh_key" -P 10022 \
+            -o StrictHostKeyChecking=no \
+            -o UserKnownHostsFile=/dev/null \
+            "root@127.0.0.1:$package_path" \
+            "$GITHUB_WORKSPACE/dist/"
+          ls -lh "$GITHUB_WORKSPACE/dist/"
+
+      - name: Upload pfSense package
+        uses: actions/upload-artifact@v6
+        with:
+          name: pfSense-package-freebsd-16
+          path: dist/*.pkg
+          if-no-files-found: error

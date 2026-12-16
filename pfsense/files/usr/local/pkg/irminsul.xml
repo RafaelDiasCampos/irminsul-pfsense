@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE packagegui SYSTEM "../schema/packages.dtd">
+<?xml-stylesheet type="text/xsl" href="../xsl/package.xsl"?>
+<packagegui>
+  <name>irminsul</name>
+  <version>%%PKGVERSION%%</version>
+  <title>Irminsul</title>
+  <donotsave>true</donotsave>
+  <menu>
+    <name>Irminsul</name>
+    <section>Services</section>
+    <configfile>irminsul.xml</configfile>
+    <tooltiptext>View and copy the latest Genshin Optimizer export per UID</tooltiptext>
+    <url>/packages/irminsul/index.php</url>
+  </menu>
+  <service>
+    <name>irminsul</name>
+    <rcfile>irminsul</rcfile>
+    <executable>irminsul-pfsense</executable>
+    <description>Irminsul Genshin packet capture</description>
+  </service>
+</packagegui>

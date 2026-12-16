@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<pfsensepkgs>
+  <package>
+    <name>irminsul</name>
+    <descr><![CDATA[Capture Genshin inventory data and copy the latest GOOD JSON per player UID.]]></descr>
+    <version>%%PKGVERSION%%</version>
+    <configurationfile>irminsul.xml</configurationfile>
+  </package>
+</pfsensepkgs>

@@ -2,8 +2,18 @@
 name = "irminsul"
 version = "0.2.3"
 authors = ["Konkers <konkers@konkers.net>"]
+repository = "https://github.com/RafaelDiasCampos/irminsul-pfsense"
 edition = "2024"
-include = ["LICENSE-APACHE", "LICENSE-MIT", "**/*.rs", "Cargo.toml"]
+include = [
+	"LICENSE",
+	"**/*.rs",
+	"**/*.json",
+	"Cargo.toml",
+	"Cargo.lock",
+	"data/*.gz",
+	"assets/*",
+	"pfsense/**",
+]
 rust-version = "1.85"
 
 [package.metadata.docs.rs]
@@ -28,7 +38,7 @@ auto-artifactarium = { git = "https://github.com/konkers/auto-artifactarium", re
 base64 = "0.22.1"
 chrono = "0.4.42"
 clap = { version = "4.5.47", features = ["derive"] }
-eframe = { version = "0.32", default-features = false, features = [
+eframe = { version = "0.32", default-features = false, optional = true, features = [
 	"accesskit",     # Make egui compatible with screen readers. NOTE: adds a lot of dependencies.
 	"default_fonts", # Embed the default egui fonts.
 	"glow",          # Use the glow rendering backend. Alternative: "wgpu".
@@ -36,24 +46,26 @@ eframe = { version = "0.32", default-features = false, features = [
 	"wayland",       # To support Linux (and CI)
 	"x11",           # To support older Linux distributions (restores one of the default features)
 ] }
-egui = "0.32"
-egui-file-dialog = "0.11.0"
-egui-notify = "0.20.0"
-egui_extras = { version = "0.32.2", features = ["image", "svg", "webp"] }
-egui_material_icons = "0.4.0"
+etherparse = { version = "0.16.0", optional = true }
+egui = { version = "0.32", optional = true }
+egui-file-dialog = { version = "0.11.0", optional = true }
+egui-notify = { version = "0.20.0", optional = true }
+egui_extras = { version = "0.32.2", optional = true, features = ["image", "svg", "webp"] }
+egui_material_icons = { version = "0.4.0", optional = true }
 futures = "0.3.31"
 futures-util = "0.3.31"
 indexmap = "2.11.1"
 log = "0.4.27"
 notify = "5.2.0"
-open = "5.3.2"
+open = { version = "5.3.2", optional = true }
 pcap = { version = "2.3.0", features = ["capture-stream"], optional = true }
+protobuf = "3.7.2"
 regex = "1.11.2"
 reqwest = { version = "0.12.23", features = ["gzip", "stream"] }
-self_update = "0.42.0"
+self_update = { version = "0.42.0", optional = true }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = { version = "1.0.143", features = ["alloc"] }
-tempfile = "3.21.0"
+tempfile = { version = "3.21.0", optional = true }
 tokio-util = "0.7.16"
 tracing = { version = "0.1.41" }
 tracing-appender = "0.2.3"
@@ -68,10 +80,10 @@ windows = { version = "0.61.3", features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31.3", features = ["user"] }
+nix = { version = "0.31.3", optional = true, features = ["user"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-caps = "0.5.6"
+caps = { version = "0.5.6", optional = true }
 
 [build-dependencies]
 # Keep these in sync with dependencies above
@@ -87,9 +99,33 @@ tokio = { version = "1.47.1", features = [
 winresource = "0.1.23"
 
 [features]
-default = []
-pcap = ["dep:pcap"]
+default = ["desktop"]
+desktop = [
+	"dep:caps",
+	"dep:eframe",
+	"dep:egui",
+	"dep:egui-file-dialog",
+	"dep:egui-notify",
+	"dep:egui_extras",
+	"dep:egui_material_icons",
+	"dep:nix",
+	"dep:open",
+	"dep:self_update",
+	"dep:tempfile",
+]
+pcap = ["dep:etherparse", "dep:pcap"]
+pfsense = ["pcap"]
 static-libpcap = ["pcap"]
+
+[[bin]]
+name = "irminsul"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[[bin]]
+name = "irminsul-pfsense"
+path = "src/pfsense.rs"
+required-features = ["pfsense"]
 
 [profile.release]
 opt-level = 2 # fast and small wasm

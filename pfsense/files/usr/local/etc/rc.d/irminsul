@@ -1,0 +1,24 @@
+#!/bin/sh
+
+# PROVIDE: irminsul
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="irminsul"
+rcvar="${name}_enable"
+load_rc_config "${name}"
+: ${irminsul_enable:="YES"}
+
+command="/usr/sbin/daemon"
+command_args="-c -f -P /var/run/${name}.pid /usr/local/sbin/irminsul-pfsense --export-dir /var/db/irminsul/exports"
+pidfile="/var/run/${name}.pid"
+start_precmd="${name}_prestart"
+
+irminsul_prestart()
+{
+	install -d -o root -g wheel -m 0700 /var/db/irminsul/exports
+}
+
+run_rc_command "$1"

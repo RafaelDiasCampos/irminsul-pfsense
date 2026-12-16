@@ -24,7 +24,7 @@ use crate::{
     open_log_dir, wish,
 };
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct SavedAppState {
     export_settings: ExportSettings,
     #[serde(default)]
@@ -32,32 +32,6 @@ pub struct SavedAppState {
     log_raw_packets: bool,
     #[serde(default)]
     tracing_level: TracingLevel,
-}
-
-impl Default for SavedAppState {
-    fn default() -> Self {
-        Self {
-            export_settings: ExportSettings {
-                include_characters: true,
-                include_artifacts: true,
-                include_weapons: true,
-                include_materials: true,
-                fake_initialize_4th_line: false,
-                min_character_level: 1,
-                min_character_ascension: 0,
-                min_character_constellation: 0,
-                min_artifact_level: 0,
-                min_artifact_rarity: 5,
-                min_weapon_level: 1,
-                min_weapon_refinement: 0,
-                min_weapon_ascension: 0,
-                min_weapon_rarity: 3,
-            },
-            auto_start_capture: false,
-            log_raw_packets: false,
-            tracing_level: Default::default(),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -328,8 +302,9 @@ impl eframe::App for IrminsulApp {
                         .add(Button::new(RichText::new(GITHUB).size(16.)).frame(false))
                         .clicked()
                     {
-                        ui.ctx()
-                            .open_url(OpenUrl::new_tab("https://github.com/konkers/irminsul"));
+                        ui.ctx().open_url(OpenUrl::new_tab(
+                            "https://github.com/RafaelDiasCampos/irminsul",
+                        ));
                     }
 
                     let button = ui.add(
@@ -746,7 +721,7 @@ impl IrminsulApp {
             |ui| {
                 if ui.button("New GitHub Issue").clicked() {
                     ui.ctx().open_url(OpenUrl::new_tab(
-                        "https://github.com/konkers/irminsul/issues/new",
+                        "https://github.com/RafaelDiasCampos/irminsul/issues/new",
                     ));
                     ui.close()
                 }
