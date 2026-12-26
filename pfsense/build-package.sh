@@ -5,9 +5,6 @@ if [ -z "${GITHUB_WORKSPACE:-}" ]; then
     GITHUB_WORKSPACE=$(CDPATH= cd "$(dirname "$0")/.." && pwd)
 fi
 export GITHUB_WORKSPACE
-# Make offline data mode visible to Cargo build scripts even if the ports
-# framework does not forward CARGO_ENV to the build environment.
-export IRMS_DATA_OFFLINE=1
 
 PF_PORTS_BRANCH=${PF_PORTS_BRANCH:-devel}
 
@@ -47,8 +44,6 @@ source_dir=/tmp/irminsul-source
 mkdir -p "$port_dir" "$source_dir" "$GITHUB_WORKSPACE/dist"
 cp -R "$GITHUB_WORKSPACE/pfsense/." "$port_dir/"
 cp -R "$GITHUB_WORKSPACE/." "$source_dir/"
-echo "Bundled game data snapshot SHA256:"
-sha256 -q "$source_dir/data/game_data.json"
 
 make -C "$port_dir" makesum \
     IRMS_LOCAL_SOURCE="$source_dir" \

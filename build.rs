@@ -1,10 +1,9 @@
+use std::env;
 use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::Path;
-use std::{
-    env,
-    io::{self, Read},
-};
 
+use anime_game_data::{AnimeGameData, SkillType};
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
@@ -12,50 +11,40 @@ use winresource::WindowsResource;
 
 #[tokio::main]
 async fn main() -> io::Result<()> {
-    // Download new game data and save it in a location to be included by the source.
+    // Always download fresh metadata, even when Cargo would otherwise reuse a
+    // previous build. The intentionally absent file makes Cargo rerun this
+    // script on the next build.
     let out_dir = env::var_os("OUT_DIR").unwrap();
-    let cache_path = Path::new(&out_dir).join("game_data.json");
-    let out_path = Path::new(&out_dir).join("game_data.gz");
-    let json_out_path = Path::new(&out_dir).join("game_data.json");
-    let manifest_dir = env::var_os("CARGO_MANIFEST_DIR").unwrap();
-    let manifest_dir = Path::new(&manifest_dir);
-    let bundled_gzip_path = manifest_dir.join("data/game_data.gz");
-    let bundled_json_path = manifest_dir.join("data/game_data.json");
-    println!("cargo:rerun-if-env-changed=IRMS_DATA_OFFLINE");
-    println!("cargo:rerun-if-changed=data/game_data.gz");
-    println!("cargo:rerun-if-changed=data/game_data.json");
+    let out_dir = Path::new(&out_dir);
+    println!("cargo:rerun-if-changed=build.rs");
+    println!(
+        "cargo:rerun-if-changed={}",
+        out_dir.join("refresh-game-data-on-every-build").display()
+    );
 
-    if env::var_os("CARGO_FEATURE_PFSENSE").is_some() {
-        // Use the raw snapshot so FreeBSD builds and the pfSense runtime do
-        // not depend on gzip decoding.
-        println!("cargo:warning=Using checked-in raw game data snapshot");
-        fs::copy(&bundled_json_path, &json_out_path)?;
-        validate_game_data_json(&json_out_path)?;
-    } else {
-        // Keep offline builds independent of network access.
-        if env::var_os("IRMS_DATA_OFFLINE").is_some() {
-            fs::copy(&bundled_gzip_path, &out_path)?;
-        } else {
-            let mut db = anime_game_data::AnimeGameData::new_with_cache(&cache_path);
-            let should_update = db.needs_update().await.unwrap_or(true);
-            if should_update && let Err(error) = db.update().await {
-                println!("cargo:warning=Game data update failed: {error}");
-            }
+    println!("cargo:warning=Downloading fresh game data from upstream");
+    let mut db = AnimeGameData::new();
+    db.update().await.map_err(|error| {
+        io::Error::other(format!("Unable to download fresh game data: {error:#}"))
+    })?;
 
-            let save_result = File::create(&out_path).and_then(|file| {
-                let mut encoder = GzEncoder::new(file, Compression::best());
-                db.save_to_writer(&mut encoder).map_err(io::Error::other)?;
-                encoder.finish().map(|_| ())
-            });
-            if save_result.is_err() {
-                fs::copy(&bundled_gzip_path, &out_path)?;
-            }
-        }
+    let mut json = Vec::new();
+    db.save_to_writer(&mut json).map_err(io::Error::other)?;
+    validate_game_data_json_bytes(&json)?;
+    fs::write(out_dir.join("game_data.json"), &json)?;
 
-        // Check the exact embedded snapshot with the same parser used by the
-        // runtime before producing an executable.
+    // pfSense embeds raw JSON, while desktop builds embed gzip. Generate the
+    // latter only when needed to avoid introducing gzip into the pfSense build.
+    if env::var_os("CARGO_FEATURE_PFSENSE").is_none()
+        || env::var_os("CARGO_FEATURE_DESKTOP").is_some()
+    {
+        let out_path = out_dir.join("game_data.gz");
+        let mut encoder = GzEncoder::new(File::create(&out_path)?, Compression::best());
+        encoder.write_all(&json)?;
+        encoder.finish()?;
         validate_game_data_gzip(&out_path)?;
     }
+    println!("cargo:warning=Fresh game data validated successfully");
 
     // Add icon to windows binary.
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
@@ -77,12 +66,32 @@ fn validate_game_data_gzip(path: &Path) -> io::Result<()> {
     validate_game_data_json_bytes(&json)
 }
 
-fn validate_game_data_json(path: &Path) -> io::Result<()> {
-    validate_game_data_json_bytes(&fs::read(path)?)
-}
-
 fn validate_game_data_json_bytes(json: &[u8]) -> io::Result<()> {
-    anime_game_data::AnimeGameData::new_from_reader(io::Cursor::new(json))
-        .map(|_| ())
-        .map_err(io::Error::other)
+    let db = AnimeGameData::new_from_reader(json).map_err(io::Error::other)?;
+
+    // Reject incomplete or outdated upstream data before shipping a package.
+    // These two playable 7.3 avatars and skill IDs were confirmed in captures.
+    for (avatar_id, name, skills) in [
+        (10000149, "Anastasya", [11491, 11492, 11495]),
+        (10000147, "Danica", [11471, 11472, 11475]),
+    ] {
+        let actual = db.get_character(avatar_id).map_err(io::Error::other)?;
+        if actual != name {
+            return Err(io::Error::other(format!(
+                "Unexpected name for avatar {avatar_id}: {actual}"
+            )));
+        }
+        for (id, expected) in
+            skills
+                .into_iter()
+                .zip([SkillType::Auto, SkillType::Skill, SkillType::Burst])
+        {
+            if *db.get_skill_type(id).map_err(io::Error::other)? != expected {
+                return Err(io::Error::other(format!(
+                    "Unexpected skill type for {name}, skill {id}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }

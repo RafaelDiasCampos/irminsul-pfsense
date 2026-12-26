@@ -29,6 +29,9 @@ Build on a FreeBSD host or VM compatible with the target pfSense release:
 sh pfsense/build-package.sh
 ```
 
+Each build requires network access to download and validate the latest game
+metadata. The installed service uses the embedded data without network access.
+
 On Linux, use `./pfsense/build-package-linux.sh` to run the same build in a
 FreeBSD QEMU VM without Docker or `act`. See
 [pfsense/README.md](pfsense/README.md) for dependencies and options.

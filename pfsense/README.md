@@ -199,6 +199,13 @@ The script is safe to run repeatedly; it exits without downloading anything
 when the latest release is already installed. Its log is written to
 `/var/log/irminsul-updater.log`.
 
-The build embeds the checked-in game-data snapshot to keep the pfSense ports
-build offline and reproducible. This repository's automated build produces the
-pfSense package only.
+Every build downloads the latest game data from the upstream Dimbreath GitLab
+repository and embeds the validated raw JSON in the binary. The build host
+requires network access, but the installed pfSense service does not need to
+download game data at runtime. A failed download or incomplete database fails
+the build rather than silently releasing a package with outdated metadata.
+Rebuild and install the package after each game update, then log in to Genshin
+again to regenerate the GOOD JSON export. Unknown character IDs are reported
+in `/var/log/irminsul.log`.
+
+This repository's automated build produces the pfSense package only.

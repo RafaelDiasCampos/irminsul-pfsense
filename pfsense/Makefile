@@ -22,7 +22,6 @@ GH_TAGNAME= v${PORTVERSION}
 USES= cargo ssl
 CARGO_FEATURES= --no-default-features pfsense
 CARGO_BUILD_ARGS+= --bin irminsul-pfsense
-CARGO_ENV+= IRMS_DATA_OFFLINE=1
 CARGO_USE_GITHUB= yes
 
 SUB_FILES= pkg-install pkg-deinstall

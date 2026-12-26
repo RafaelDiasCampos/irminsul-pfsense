@@ -83,6 +83,12 @@ impl PlayerData {
     pub fn process_characters(&mut self, avatars: &[AvatarInfo]) {
         self.character_equip_guid_map.clear();
         for avatar in avatars {
+            if avatar.avatar_type == 1 && self.game_data.get_character(avatar.avatar_id).is_err() {
+                tracing::warn!(
+                    avatar_id = avatar.avatar_id,
+                    "Character not found in game data; rebuild with updated game data"
+                );
+            }
             for guid in &avatar.equip_guid_list {
                 self.character_equip_guid_map
                     .insert(*guid, avatar.avatar_id);
@@ -372,5 +378,82 @@ impl PlayerData {
                 Some((good::to_good_key(name), material.count))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use auto_artifactarium::r#gen::protos::PropValue;
+
+    fn avatar(
+        id: u32,
+        level: i64,
+        ascension: i64,
+        skills: [(u32, u32); 3],
+        guid: u64,
+    ) -> AvatarInfo {
+        let mut avatar = AvatarInfo::new();
+        avatar.avatar_id = id;
+        avatar.avatar_type = 1;
+        avatar.equip_guid_list.push(guid);
+        for (id, value) in [(4001, level), (1002, ascension)] {
+            let mut prop = PropValue::new();
+            prop.val = value;
+            avatar.prop_map.insert(id, prop);
+        }
+        avatar.skill_level_map.extend(skills);
+        avatar
+    }
+
+    #[test]
+    fn exports_new_7_3_characters_with_correct_talents_and_equipment() {
+        let raw = include_bytes!(concat!(env!("OUT_DIR"), "/game_data.json"));
+        let game_data = AnimeGameData::new_from_reader(raw.as_slice()).unwrap();
+        let mut player = PlayerData::new(game_data);
+        // Character and skill IDs from the version 7.3 login captures.
+        // Use distinct synthetic levels and GUIDs to detect swapped talents
+        // and equipment assignments without recording account data.
+        player.process_characters(&[
+            avatar(10000149, 90, 6, [(11491, 3), (11492, 7), (11495, 9)], 1),
+            avatar(10000147, 70, 4, [(11471, 2), (11472, 4), (11475, 6)], 2),
+        ]);
+
+        let mut bow = Item::new();
+        bow.item_id = 15502;
+        bow.guid = 1;
+        bow.mut_equip().mut_weapon().level = 80;
+        let mut claymore = Item::new();
+        claymore.item_id = 12502;
+        claymore.guid = 2;
+        claymore.mut_equip().mut_weapon().level = 60;
+        player.process_items(&[bow, claymore]);
+
+        let json = player
+            .export_genshin_optimizer(&ExportSettings::default())
+            .unwrap();
+        let export: good::Good = serde_json::from_str(&json).unwrap();
+        assert_eq!(export.characters.len(), 2);
+        for (character, (key, level, ascension, auto, skill, burst)) in export
+            .characters
+            .iter()
+            .zip([("Anastasya", 90, 6, 3, 7, 9), ("Danica", 70, 4, 2, 4, 6)])
+        {
+            assert_eq!(character.key, key);
+            assert_eq!(character.level, level);
+            assert_eq!(character.ascension, ascension);
+            assert_eq!(character.constellation, 0);
+            assert_eq!(
+                (
+                    character.talent.auto,
+                    character.talent.skill,
+                    character.talent.burst
+                ),
+                (auto, skill, burst)
+            );
+        }
+        assert_eq!(export.weapons.len(), 2);
+        assert_eq!(export.weapons[0].location, "Anastasya");
+        assert_eq!(export.weapons[1].location, "Danica");
     }
 }

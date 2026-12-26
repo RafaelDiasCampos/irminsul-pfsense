@@ -119,7 +119,9 @@ fn init_logging(verbose: u8) {
         .with_writer(appender)
         .with_ansi(false)
         .with_target(false)
-        .with_filter(EnvFilter::new("off,irminsul_pfsense::events=info"));
+        .with_filter(EnvFilter::new(
+            "off,irminsul_pfsense::events=info,irminsul_pfsense::player_data=warn",
+        ));
     let subscriber = tracing_subscriber::registry().with(file_layer);
 
     if verbose == 0 {
